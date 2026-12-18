@@ -1,7 +1,15 @@
 {
   "schema": 1,
-  "source_revision": "7ca4da873eadf30813e47ad80e4e2aaa6043ba9d",
+  "version": "0.5.0",
+  "source_revision": "c2208ae185b6b5bf9d6c92911633d14d4fe1acef",
   "scope": "Scan, confirmed per-hit purge, hash-chained lineage, signed 等保2.0 audit proof and offline verify on temporary SQLite and text stores using a reserved example email.",
+  "inputs": "The command creates a temporary SQLite database, trace file and stores.yaml at runtime; no external input or network access is required.",
+  "limitations": [
+    "Exact identifier matching can miss paraphrases or transformed identifiers; a scan cannot prove every personal-data residue was found.",
+    "A misspelled Chroma collection name still returns 0 hits because an absent collection is indistinguishable from an empty one.",
+    "The ed25519 signature covers purge_record_hash; proof metadata fields (subject_id, law_ref, signed_at) are outside the signed bytes.",
+    "Purge deletes the locators recorded in the scan map and is not reversible; re-scan if the underlying stores changed after the scan."
+  ],
   "steps": [
     {
       "label": "Recorded run",
