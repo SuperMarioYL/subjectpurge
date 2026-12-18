@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.5.0] — 2026-12-18
+
+### Added
+
+- **m2 per-hit purge and hash-chained lineage.** `subjectpurge purge --confirm`
+  deletes every located hit across SQLite rows, trace byte ranges and Chroma
+  vector ids, records before/after counts per store, and appends an
+  append-only `lineage.jsonl` with `prior_hash`/`self_hash` chaining. Re-running
+  is idempotent.
+- **m3 ed25519 audit proof and offline verify.** `subjectpurge audit` verifies
+  the lineage chain, signs the proof with an ed25519 key and writes
+  `audit_proof.json`, its detached `.sig` and a 等保2.0 report; `subjectpurge
+  verify` round-trips offline and rejects tampered hashes or signatures.
+
+### Fixed
+
+- **scan: an existing non-Chroma directory fails loud.** A Chroma store whose
+  path is an existing directory without a persisted `chroma.sqlite3` now raises
+  `FileNotFoundError` naming the store and path instead of letting
+  `PersistentClient` initialize a stray empty store and reporting a false-clean
+  0-hit scan. Errors opening the client are wrapped with the store and path.
+- **scan: `residue_map.json` writes are atomic.** The payload is serialized and
+  written to a same-directory temp file, flushed and fsynced, then atomically
+  replaced, so a failed write leaves a pre-existing valid map byte-identical and
+  removes the temp file.
+- **scan: trace locators are absolute, symlink-resolved paths.** The file
+  component is `abspath(realpath(file))`, so a persisted locator identifies the
+  scanned file regardless of cwd; relative trace globs loaded from `stores.yaml`
+  anchor to the config file's directory. Byte offsets and evidence hashes are
+  unchanged.
+- **scan: SQLite true rowid survives a shadowed `rowid` column.** The hidden
+  rowid is read through an unshadowed alias, so tables declaring an ordinary
+  `rowid` or `__sp_rowid__` column emit distinct locators; genuinely
+  `WITHOUT ROWID` tables keep the first-column fallback.
+- **scan: unreadable trace directories and non-directory roots fail loud.** A
+  trace glob whose literal root is a regular file raises `FileNotFoundError`
+  naming the store and path, and directory listing errors propagate as a
+  wrapped `OSError` instead of a false-clean 0-hit map. An existing empty
+  directory remains a legitimate clean store.
+- **scan: unknown `stores.yaml` keys fail schema validation.** `StoreConfig` and
+  `SubjectPurgeConfig` use `extra="forbid"`, so a typo such as `tabel` or
+  `collecton` raises a `ValidationError` naming the key instead of silently
+  falling back to an unrelated default.
+- **scan: SQLite `text_columns` resolve case-insensitively.** Configured columns
+  are matched against the actual schema preserving order and de-duplicating,
+  emitted with the schema spelling; a config matching no schema column raises a
+  named `ValueError` instead of scanning all columns.
+
 ## [0.4.0] — 2026-11-12
 
 ### Fixed

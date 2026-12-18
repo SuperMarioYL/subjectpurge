@@ -79,6 +79,7 @@ def test_chroma_backend_error_is_not_a_clean_scan(tmp_path, monkeypatch):
         def list_collections(self):
             raise RuntimeError("backend down")
 
+    (tmp_path / "chroma.sqlite3").write_bytes(b"")
     monkeypatch.setattr(chromadb, "PersistentClient", lambda path: BrokenClient())
     stores = _stores_yaml(
         tmp_path / "stores.yaml",
@@ -97,6 +98,7 @@ def test_chroma_absent_collection_is_a_legitimate_clean_store(tmp_path, monkeypa
         def get_collection(self, name):  # pragma: no cover - must not be reached
             raise AssertionError("an absent collection must not be opened")
 
+    (tmp_path / "chroma.sqlite3").write_bytes(b"")
     monkeypatch.setattr(chromadb, "PersistentClient", lambda path: EmptyClient())
     stores = _stores_yaml(
         tmp_path / "stores.yaml",

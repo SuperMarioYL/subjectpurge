@@ -115,7 +115,9 @@ def test_trace_offset_true_on_non_utf8_content(tmp_path):
     )
     residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
     assert residue.total == 1
-    assert residue.hits[0].locator == f"{log}:offset={payload.find(SUBJECT.encode())}"
+    assert residue.hits[0].locator == (
+        f"{os.path.realpath(log)}:offset={payload.find(SUBJECT.encode())}"
+    )
 
 
 def test_trace_offsets_true_on_utf8_fixture(three_store_fixture):
@@ -747,3 +749,194 @@ def test_relative_trace_glob_anchors_to_config_directory(tmp_path):
     file_part, _, offset = first.hits[0].locator.rpartition(":offset=")
     assert file_part == os.path.realpath(log)
     assert int(offset) == log.read_bytes().find(SUBJECT.encode())
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — trace locators are absolute, symlink-resolved and cwd-independent
+# --------------------------------------------------------------------------- #
+
+
+def test_trace_locator_resolves_symlinked_file_path(tmp_path):
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    log = real_dir / "a.log"
+    log.write_text(f"user {SUBJECT} arrived\n", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(real_dir, target_is_directory=True)
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "traces", "kind": "trace_text", "glob": str(link / "*.log")}],
+    )
+    residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert residue.total == 1
+    file_part, _, offset = residue.hits[0].locator.rpartition(":offset=")
+    assert file_part == os.path.abspath(os.path.realpath(log))
+    assert int(offset) == log.read_bytes().find(SUBJECT.encode())
+
+
+def test_absolute_trace_glob_emits_same_locator_from_any_cwd(tmp_path):
+    proj = tmp_path / "proj"
+    trace_dir = proj / "traces"
+    trace_dir.mkdir(parents=True)
+    log = trace_dir / "a.log"
+    log.write_text(f"user {SUBJECT} arrived\n", encoding="utf-8")
+    stores_yaml = proj / "stores.yaml"
+    _write_stores_yaml(
+        stores_yaml,
+        [{"id": "traces", "kind": "trace_text", "glob": str(trace_dir / "**" / "*.log")}],
+    )
+    other = tmp_path / "other"
+    other.mkdir()
+    cwd = Path.cwd()
+    try:
+        os.chdir(proj)
+        first = scan(SUBJECT, stores_yaml, tmp_path / "map1.json")
+        os.chdir(other)
+        second = scan(SUBJECT, stores_yaml, tmp_path / "map2.json")
+    finally:
+        os.chdir(cwd)
+    assert first.total == 1 and second.total == 1
+    assert first.hits[0].locator == second.hits[0].locator
+    file_part, _, offset = first.hits[0].locator.rpartition(":offset=")
+    assert file_part == os.path.realpath(log)
+    assert int(offset) == log.read_bytes().find(SUBJECT.encode())
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — trace non-directory / unreadable roots fail loudly
+# --------------------------------------------------------------------------- #
+
+
+def test_trace_non_directory_literal_root_fails_loud(tmp_path):
+    root_file = tmp_path / "trace_file"
+    root_file.write_text("not a directory\n", encoding="utf-8")
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "traces", "kind": "trace_text", "glob": str(root_file / "*.log")}],
+    )
+    with pytest.raises(FileNotFoundError, match=r"traces.*trace_file.*not a directory"):
+        scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert not (tmp_path / "residue_map.json").exists()
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root bypasses file permissions",
+)
+def test_trace_unreadable_directory_fails_loud_and_recovers(tmp_path):
+    trace_dir = tmp_path / "trace"
+    locked = trace_dir / "locked"
+    locked.mkdir(parents=True)
+    log = locked / "agent.log"
+    log.write_text(f"user {SUBJECT} here\n", encoding="utf-8")
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "traces", "kind": "trace_text", "glob": str(trace_dir / "**" / "*.log")}],
+    )
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(OSError, match=r"traces.*locked"):
+            scan(SUBJECT, stores_yaml, tmp_path / "api_map.json")
+        assert not (tmp_path / "api_map.json").exists()
+
+        cli_out = tmp_path / "cli_map.json"
+        result = runner.invoke(
+            app,
+            ["scan", "--subject", SUBJECT, "--config", str(stores_yaml), "--out", str(cli_out)],
+        )
+        assert result.exit_code == 1
+        assert result.stderr.startswith("error:")
+        assert "traces" in result.stderr
+        assert "locked" in result.stderr
+        assert "Traceback" not in result.output
+        assert not cli_out.exists()
+    finally:
+        locked.chmod(0o755)
+
+    residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert residue.total == 1
+    assert residue.hits[0].locator.endswith(f":offset={log.read_bytes().find(SUBJECT.encode())}")
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — a non-Chroma directory must not become a stray empty Chroma store
+# --------------------------------------------------------------------------- #
+
+
+@needs_chroma
+def test_chroma_existing_empty_directory_fails_loud_and_creates_nothing(tmp_path):
+    store_dir = tmp_path / "empty_store"
+    store_dir.mkdir()
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "vec_index", "kind": "chroma", "path": str(store_dir), "collection": "sessions"}],
+    )
+    with pytest.raises(FileNotFoundError, match=r"vec_index.*empty_store"):
+        scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert list(store_dir.iterdir()) == []
+
+    cli_out = tmp_path / "cli_residue.json"
+    result = runner.invoke(
+        app,
+        ["scan", "--subject", SUBJECT, "--config", str(stores_yaml), "--out", str(cli_out)],
+    )
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error:")
+    assert "vec_index" in result.stderr
+    assert "Traceback" not in result.output
+    assert not cli_out.exists()
+    assert list(store_dir.iterdir()) == []
+
+
+@needs_chroma
+def test_chroma_unrelated_existing_directory_is_left_byte_identical(tmp_path):
+    store_dir = tmp_path / "unrelated"
+    store_dir.mkdir()
+    keep = store_dir / "notes.txt"
+    keep.write_bytes(b"operator data that must not be touched\n")
+    before = {p.name: p.read_bytes() for p in store_dir.iterdir()}
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "vec_index", "kind": "chroma", "path": str(store_dir), "collection": "sessions"}],
+    )
+    with pytest.raises(FileNotFoundError, match=r"vec_index.*unrelated"):
+        scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    after = {p.name: p.read_bytes() for p in store_dir.iterdir()}
+    assert after == before
+
+
+@needs_chroma
+def test_chroma_persisted_store_with_absent_collection_stays_clean(tmp_path, monkeypatch):
+    store_dir = tmp_path / "chroma_store"
+    store_dir.mkdir()
+    (store_dir / "chroma.sqlite3").write_bytes(b"")
+
+    class EmptyClient:
+        def list_collections(self):
+            return []
+
+    monkeypatch.setattr(chromadb, "PersistentClient", lambda path: EmptyClient())
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "vec_index", "kind": "chroma", "path": str(store_dir), "collection": "sessions"}],
+    )
+    residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert residue.total == 0
+
+
+@needs_chroma
+def test_chroma_client_open_error_is_wrapped_with_store_and_path(tmp_path, monkeypatch):
+    store_dir = tmp_path / "chroma_store"
+    store_dir.mkdir()
+    (store_dir / "chroma.sqlite3").write_bytes(b"")
+
+    def broken_client(path):
+        raise RuntimeError("cannot open backend")
+
+    monkeypatch.setattr(chromadb, "PersistentClient", broken_client)
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [{"id": "vec_index", "kind": "chroma", "path": str(store_dir), "collection": "sessions"}],
+    )
+    with pytest.raises(ValueError, match=r"vec_index.*chroma_store.*cannot open backend"):
+        scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")

@@ -11,7 +11,7 @@
   "meta": {
     "visual_style": "neon-particle",
     "demo_source": "docs/demo-results.json",
-    "content_version": "v0.4.0"
+    "content_version": "v0.5.0"
   },
   "hero": {
     "headline": {
@@ -105,8 +105,8 @@
   },
   "limitations": [
     {
-      "en": "purge, audit and verify are unimplemented milestones. The current release locates references but does not delete them or issue a signed audit proof.",
-      "zh": "purge、audit 与 verify 尚未实现。当前版本定位引用，不删除数据，也不签发审计证明。"
+      "en": "Purge deletes only the exact identifier matches recorded in the scan map; it does not support rollback or time-travel restore. Audit proofs sign the purge-record hash with a local ed25519 key.",
+      "zh": "清除仅删除扫描地图中记录的精确标识匹配项，不支持回滚或时间点恢复。审计证明使用本地 ed25519 密钥对清除记录哈希签名。"
     },
     {
       "en": "Exact identifier matching can miss paraphrases or transformed identifiers. A scan cannot establish that every personal-data residue has been found.",

@@ -241,7 +241,7 @@ def test_version_surfaces_lockstep():
     site = json.loads((repo_root / "web" / "site.json").read_text(encoding="utf-8"))
     changelog = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
     newest_heading = re.search(r"^## \[([^\]]+)\]", changelog, re.MULTILINE).group(1)
-    assert dist_version("subjectpurge") == __version__ == "0.4.0"
+    assert dist_version("subjectpurge") == __version__ == "0.5.0"
     assert site["meta"]["content_version"] == f"v{__version__}"
     assert newest_heading == __version__
 

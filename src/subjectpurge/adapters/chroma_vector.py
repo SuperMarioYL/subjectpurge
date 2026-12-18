@@ -55,7 +55,21 @@ class ChromaAdapter(Adapter):
                 f"chroma store {self.store_id!r}: Chroma support requires the "
                 "optional 'chroma' extra (pip install subjectpurge[chroma])"
             ) from exc
-        return chromadb.PersistentClient(path=self.path)
+        # An existing but non-Chroma directory (empty temp dir, unrelated data
+        # dir) must not be initialised into a stray empty store: require a
+        # persisted Chroma artifact before handing the path to PersistentClient.
+        artifact = os.path.join(self.path, "chroma.sqlite3")
+        if not os.path.isfile(artifact):
+            raise FileNotFoundError(
+                f"chroma store {self.store_id!r}: no persisted Chroma store at "
+                f"{self.path!r} (missing chroma.sqlite3)"
+            )
+        try:
+            return chromadb.PersistentClient(path=self.path)
+        except Exception as exc:
+            raise ValueError(
+                f"chroma store {self.store_id!r}: cannot open Chroma store at {self.path!r}: {exc}"
+            ) from exc
 
     def locate(self, subject_id: str) -> list[ResidueHit]:
         client = self._client()
