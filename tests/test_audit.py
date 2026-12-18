@@ -1,9 +1,9 @@
-"""m3 audit/verify tests + core data-model round-trip tests.
+"""Audit/verify tests + core data-model round-trip tests.
 
 The audit signer seals the latest purge record with an ed25519 detached
 signature, renders a 等保2.0 jinja2 report and verifies offline. The data models
-(``AuditProof``, ``PurgeRecord``, ``ResidueHit``) are shared across m1/m2/m3 and
-their serialisation + hash-chain payload are tested for real too.
+(``AuditProof``, ``PurgeRecord``, ``ResidueHit``) share serialisation and
+hash-chain payload behaviour and are tested for real too.
 """
 
 from __future__ import annotations

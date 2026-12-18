@@ -1,9 +1,11 @@
-"""v0.4.0 scan-truthfulness tests — a scan must never lie about being clean.
+"""Scan-truthfulness tests — a scan must never lie about being clean.
 
 Regressions for the v0.4.0 fix milestones: a broken or unavailable Chroma
 backend, a misregistered trace path, an unreadable trace file, a blank subject,
 an empty registry and a duplicate store id must fail loud instead of producing a
-misleading residue map (or an all-match one).
+misleading residue map (or an all-match one). The v0.5.0 non-Chroma directory,
+unreadable trace root, shadowed rowid, unknown-key and case-insensitive column
+regressions live in ``tests/test_scan_integrity.py``.
 """
 
 from __future__ import annotations

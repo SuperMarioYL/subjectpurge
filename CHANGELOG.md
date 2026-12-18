@@ -52,6 +52,14 @@ All notable changes to this project are documented here. The format follows
   emitted with the schema spelling; a config matching no schema column raises a
   named `ValueError` instead of scanning all columns.
 
+### Changed
+
+- **Documentation, presentation assets and demo recording refreshed.** Both
+  READMEs now describe the full scan/purge/audit workflow, the fail-loud
+  configuration and store rules, and the audit signature and metadata scope.
+  The architecture, process and integration diagrams, website copy, demo
+  tape/cast/gif and recorded demo results match the current implementation.
+
 ## [0.4.0] — 2026-11-12
 
 ### Fixed

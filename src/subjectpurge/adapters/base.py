@@ -1,9 +1,10 @@
 """Adapter base — the reverse-direction plugin contract.
 
-Every store kind implements ``locate(subject_id) -> list[ResidueHit]``. The
-``purge`` half (m2: per-hit deletion + hash-chained lineage) is declared on the
-contract but raises ``NotImplementedError`` in this m1 build — adapters ship the
-locate direction now and gain the delete direction at m2.
+Every store kind implements ``locate(subject_id) -> list[ResidueHit]`` and
+``purge(hit, subject_id) -> bool`` so the scanner, purger and audit signer can
+treat SQLite, trace-text and Chroma stores through one interface. The base
+``purge`` raises ``NotImplementedError`` so an adapter that has not implemented
+deletion fails loudly instead of pretending a hit was removed.
 """
 
 from __future__ import annotations

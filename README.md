@@ -49,9 +49,11 @@ StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、�
 git clone https://github.com/SuperMarioYL/subjectpurge.git
 cd subjectpurge
 uv venv .venv
-uv pip install --python .venv/bin/python -e ".[audit]"
+uv pip install --python .venv/bin/python -e ".[audit,chroma]"
 source .venv/bin/activate
 ```
+
+`audit` 依赖用于 ed25519 签名和等保2.0 报告，`chroma` 依赖用于种子夹具中的 Chroma 存储；只处理 SQLite 与轨迹存储时可安装 `.[audit]`。
 
 创建含 demo@example.com 的临时 SQLite 与轨迹输入，扫描定位两处命中，确认删除并重扫为 0，随后离线签发并校验审计证明。
 
@@ -59,7 +61,19 @@ source .venv/bin/activate
 .venv/bin/python examples/presentation-demo.py
 ```
 
+运行三存储种子夹具的完整流程（SQLite 3 处、Chroma 2 处、轨迹 2 处，共 7 处命中）：
+
+```bash
+python examples/seed_demo.py /tmp/subjectpurge-demo
+subjectpurge scan --subject 13800138000 --config /tmp/subjectpurge-demo/stores.yaml --out /tmp/subjectpurge-demo/residue_map.json
+subjectpurge purge --subject 13800138000 --config /tmp/subjectpurge-demo/stores.yaml --confirm --residue /tmp/subjectpurge-demo/residue_map.json --out /tmp/subjectpurge-demo/lineage.jsonl
+SUBJECTPURGE_AUDIT_KEY=/tmp/subjectpurge-demo/audit_key.pem subjectpurge audit --subject 13800138000 --residue /tmp/subjectpurge-demo/residue_map.json --lineage /tmp/subjectpurge-demo/lineage.jsonl --out /tmp/subjectpurge-demo/audit_proof.json
+subjectpurge verify /tmp/subjectpurge-demo/audit_proof.json
+```
+
 ## 实际运行示例
+
+下方文字示例来自 `examples/presentation-demo.py`（临时 SQLite + 轨迹）；终端录屏来自 `examples/seed_demo.py` 的三存储种子夹具（7 处命中）。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/presentation/process-mobile-dark.svg">
@@ -92,11 +106,9 @@ database rows after purge: 1
 audit verified: True
 ```
 
-完整命令与输出保存在 [docs/demo-results.json](./docs/demo-results.json). 输入和复现代码均随仓提供。
+完整命令与输出保存在 [docs/demo-results.json](./docs/demo-results.json)。输入和复现代码均随仓提供。
 
-![已有终端录制](./assets/demo.gif)
-
-保留已有录制供参考；上方文字示例给出当前可复现的操作。
+![三存储种子夹具的终端录制：定位 7 处命中，确认删除并签发、离线校验审计证明](./assets/demo.gif)
 
 ## 用法
 
@@ -111,7 +123,14 @@ subjectpurge verify audit_proof.json
 
 ## 配置
 
-stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 table 和 text_columns；Chroma 使用 collection 并需要可选 chroma 依赖。schema 声明 graph，但未注册内置适配器。operator 与 law_ref 是元数据，不执行合规验证。缺失的 path、glob 字面前缀或无法读取的匹配文件会让扫描报错退出，而不是生成 0 命中结果。
+stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 table 和 text_columns（按 schema 实际列名大小写不敏感解析）；Chroma 使用 collection 并需要可选 `chroma` 依赖；trace_text 使用 glob（相对 glob 以 stores.yaml 所在目录为基准）。schema 声明 graph，但未注册内置适配器。operator 与 law_ref 是元数据，不执行合规验证。
+
+配置和存储读取采用 fail-loud 语义，避免把坏配置报成“0 命中”：
+
+- 未知配置键、重复 store id 或缺少必填字段（SQLite/Chroma 的 `path`，trace 的 `glob`）会在加载时报错。
+- SQLite 数据库文件、Chroma 目录或 trace 字面前缀不存在时报错，且不创建空文件；已有目录缺少持久化 `chroma.sqlite3` 时也报错。
+- trace 根路径必须是目录，目录或匹配文件不可读时报错；匹配文件的 locator 使用绝对 realpath。
+- 无法读取的 SQLite 表或没有匹配到任何 schema 列的 `text_columns` 会报错。`residue_map.json` 通过临时文件、fsync 和原子替换写入，失败时保留原有地图。
 
 ## 集成与职责分工
 
@@ -133,8 +152,8 @@ stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 tab
 
 ## 限制与后续方向
 
-- `purge` 会删除命中的 SQLite 行、Chroma 向量记录并从轨迹文件中移除主体字节；删除不可回滚（自动回滚不在范围内）。未带 `--confirm` 时会拒绝执行。
-- `verify` 使用随 `.sig` 提供的 ed25519 公钥离线校验签名；用于独立信任锚点时，请通过线下渠道核对公钥指纹。
+- `purge` 按扫描地图中的 locator 删除命中的 SQLite 行、Chroma 向量记录并从轨迹文件中移除主体字节；删除不可回滚（自动回滚不在范围内）。未带 `--confirm` 时会拒绝执行。若底层存储在扫描后发生变化，请重新扫描再执行删除。
+- `verify` 验签的 ed25519 签名覆盖 `purge_record_hash`，证明中的 `subject_id`、`law_ref`、`signed_at` 等元数据字段不在签名范围内；公钥由同伴 `.sig` 文件提供，用于独立信任锚点时请通过线下渠道核对公钥指纹。
 - 精确标识匹配可能漏掉改写或变换后的标识；扫描不能证明已找到全部个人数据残留。
 - Chroma collection 名拼写错误时仍会返回 0 命中（不存在的集合与空集合无法区分），请核对 stores.yaml 中的 collection 名。
 - 示例只使用临时 SQLite、文本文件及保留示例邮箱，不访问在线存储。
@@ -143,4 +162,4 @@ stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 tab
 
 ## 许可与贡献
 
-许可见 [LICENSE](./LICENSE). 反馈问题时请提供最小输入、执行命令和实际输出。
+许可见 [LICENSE](./LICENSE). Copyright (c) 2026 SuperMarioYL。反馈问题时请提供最小输入、执行命令和实际输出。

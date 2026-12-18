@@ -1,12 +1,13 @@
 """Core data model — the per-subject deletion-lineage primitive.
 
-See ``mvp_plan.md`` §2. The novel noun here is the *per-subject deletion-lineage
-record*: a typed, append-only, hash-chained ledger binding a subject id to a list
-of (store, locator, residue_kind, purged_at, prior_hash, evidence_hash) tuples,
+The novel noun here is the *per-subject deletion-lineage record*: a typed,
+append-only, hash-chained ledger binding a subject id to a list of
+(store, locator, residue_kind, purged_at, prior_hash, evidence_hash) tuples,
 sealed in a signed audit envelope.
 
-The models themselves are real and shared across m1/m2/m3 — the *writing* of the
-chained lineage (``lineage.jsonl``) is the m2 milestone, and the *signing* is m3.
+``ResidueHit`` and ``ResidueMap`` are produced by ``scan``; ``PurgeRecord`` is
+appended to the hash-chained ``lineage.jsonl`` by ``purge``; and ``AuditProof``
+is signed by ``audit`` and checked offline by ``verify``.
 """
 
 from __future__ import annotations

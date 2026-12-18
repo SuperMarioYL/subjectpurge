@@ -1,6 +1,6 @@
 {
   "name": "subjectpurge",
-  "tagline": "Find a subject identifier across your configured stores.",
+  "tagline": "Locate, purge and sign a deletion proof for a subject identifier across your configured stores.",
   "architecture": {
     "title": "How SubjectPurge works",
     "nodes": [
@@ -9,16 +9,20 @@
         "detail": "subjectpurge/config.py"
       },
       {
-        "title": "Read adapters",
-        "detail": "SQLite / trace / optional Chroma"
+        "title": "Adapters",
+        "detail": "SQLite / trace / optional Chroma (locate + purge)"
       },
       {
         "title": "Subject scanner",
-        "detail": "subjectpurge/scanner.py"
+        "detail": "subjectpurge/scanner.py — residue_map.json"
       },
       {
-        "title": "ResidueMap",
-        "detail": "Matched locations and hashes"
+        "title": "Purger",
+        "detail": "subjectpurge/purger.py — per-hit delete + lineage.jsonl"
+      },
+      {
+        "title": "Audit signer",
+        "detail": "subjectpurge/audit.py — ed25519 proof + 等保2.0 report + verify"
       }
     ],
     "edges": [
@@ -33,45 +37,53 @@
       [
         2,
         3
+      ],
+      [
+        3,
+        4
       ]
     ]
   },
   "process": {
-    "title": "From input to a useful result",
+    "title": "From registry to an offline-verifiable deletion proof",
     "steps": [
       {
         "title": "Register stores",
-        "detail": "Temporary SQLite and trace"
+        "detail": "SQLite + trace + optional Chroma"
       },
       {
         "title": "Locate subject",
-        "detail": "Reserved example email"
+        "detail": "Residue map with locators and hashes"
       },
       {
-        "title": "Collect map",
-        "detail": "Two stores, no deletion"
+        "title": "Purge with confirmation",
+        "detail": "Delete hits and append chained lineage"
+      },
+      {
+        "title": "Sign and verify",
+        "detail": "ed25519 proof, 等保2.0 report, offline verify"
       }
     ],
-    "result": "The subject is located in both stores while the SQLite row count remains unchanged."
+    "result": "Seven residues are purged and the audit proof verifies offline."
   },
   "integrations": {
     "title": "Supported input and output routes",
     "items": [
       {
         "title": "SQLite",
-        "detail": "Configured text columns"
+        "detail": "Configured columns: locate + row purge"
       },
       {
         "title": "Trace text",
-        "detail": "Configured local glob"
+        "detail": "Configured glob: locate + subject-byte purge"
       },
       {
         "title": "Chroma optional extra",
-        "detail": "Stored document matching"
+        "detail": "Stored document locate + id purge"
       },
       {
-        "title": "Residue JSON",
-        "detail": "Location map for review"
+        "title": "Residue JSON / lineage / audit",
+        "detail": "Map, hash-chained ledger, signed proof"
       }
     ]
   }

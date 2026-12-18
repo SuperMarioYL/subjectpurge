@@ -49,9 +49,11 @@ Build with the version declared in the repository manifest. Run the example from
 git clone https://github.com/SuperMarioYL/subjectpurge.git
 cd subjectpurge
 uv venv .venv
-uv pip install --python .venv/bin/python -e ".[audit]"
+uv pip install --python .venv/bin/python -e ".[audit,chroma]"
 source .venv/bin/activate
 ```
+
+The `audit` extra provides ed25519 signing and the 等保2.0 report; the `chroma` extra is used by the seeded Chroma store. Install `.[audit]` only if you work with SQLite and trace stores.
 
 Create temporary SQLite and trace inputs containing demo@example.com, scan two hits, purge with confirmation and re-scan to 0, then sign and verify the audit proof offline.
 
@@ -59,7 +61,19 @@ Create temporary SQLite and trace inputs containing demo@example.com, scan two h
 .venv/bin/python examples/presentation-demo.py
 ```
 
+Run the full three-store seeded fixture (SQLite 3 residues, Chroma 2, trace 2 — 7 hits total):
+
+```bash
+python examples/seed_demo.py /tmp/subjectpurge-demo
+subjectpurge scan --subject 13800138000 --config /tmp/subjectpurge-demo/stores.yaml --out /tmp/subjectpurge-demo/residue_map.json
+subjectpurge purge --subject 13800138000 --config /tmp/subjectpurge-demo/stores.yaml --confirm --residue /tmp/subjectpurge-demo/residue_map.json --out /tmp/subjectpurge-demo/lineage.jsonl
+SUBJECTPURGE_AUDIT_KEY=/tmp/subjectpurge-demo/audit_key.pem subjectpurge audit --subject 13800138000 --residue /tmp/subjectpurge-demo/residue_map.json --lineage /tmp/subjectpurge-demo/lineage.jsonl --out /tmp/subjectpurge-demo/audit_proof.json
+subjectpurge verify /tmp/subjectpurge-demo/audit_proof.json
+```
+
 ## Recorded demo
+
+The text example below comes from `examples/presentation-demo.py` (temporary SQLite + trace); the terminal recording comes from the three-store seeded fixture in `examples/seed_demo.py` (7 hits).
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/presentation/process-mobile-dark.svg">
@@ -94,9 +108,7 @@ audit verified: True
 
 The complete command and output are recorded in [docs/demo-results.json](./docs/demo-results.json). Inputs and reproduction code are included in the repository.
 
-![Existing terminal recording](./assets/demo.gif)
-
-The existing recording is retained for context; the text example above documents the reproducible scenario.
+![Terminal recording of the seeded three-store fixture: 7 hits located, purged with confirmation, then audited and verified offline](./assets/demo.gif)
 
 ## Usage
 
@@ -111,7 +123,14 @@ subjectpurge verify audit_proof.json
 
 ## Configuration
 
-stores.yaml lists id, kind, path or glob and adapter settings. SQLite uses table and text_columns; Chroma uses collection and requires the optional chroma extra. graph is declared in the schema but no built-in adapter is registered. operator and law_ref are metadata, not compliance validation. A missing path, a glob whose literal prefix does not exist, or an unreadable matched file makes the scan fail instead of producing a 0-hit result.
+stores.yaml lists id, kind, path or glob and adapter settings. SQLite uses table and text_columns (resolved case-insensitively against the actual schema columns); Chroma uses collection and requires the optional `chroma` extra; trace_text uses a glob (relative globs anchor to the directory containing stores.yaml). graph is declared in the schema but no built-in adapter is registered. operator and law_ref are metadata, not compliance validation.
+
+Configuration and store reads fail loud so a broken registry never reads as a clean 0-hit scan:
+
+- Unknown keys, duplicate store ids or missing required fields (`path` for SQLite/Chroma, `glob` for trace_text) raise during load.
+- A missing SQLite database file, Chroma directory or trace literal path raises without creating stray files; an existing directory without a persisted `chroma.sqlite3` also raises.
+- A trace root must be a directory; unreadable directories or matched files raise. Trace locators use the absolute realpath.
+- An unreadable SQLite table or a configured `text_columns` list matching no schema column raises. `residue_map.json` is written via a temp file, fsync and atomic replace so a failed write preserves the prior map.
 
 ## Integrations and responsibilities
 
@@ -133,8 +152,8 @@ The following routes are implemented in the source. Choose the input that matche
 
 ## Limits and next steps
 
-- `purge` deletes matched SQLite rows, Chroma vector records and subject bytes in trace files; deletion is not reversible (auto-rollback is out of scope). It refuses to run without `--confirm`.
-- `verify` checks the detached signature offline using the ed25519 public key supplied in the companion `.sig` file; compare the key fingerprint out of band when you need an independent trust anchor.
+- `purge` deletes matched SQLite rows, Chroma vector records and subject bytes in trace files using the locators from the scan map; deletion is not reversible (auto-rollback is out of scope). It refuses to run without `--confirm`. Re-scan before purging if the underlying stores changed after the scan.
+- `verify` checks the detached signature offline using the ed25519 public key supplied in the companion `.sig` file. The signature covers `purge_record_hash`; proof metadata fields such as `subject_id`, `law_ref` and `signed_at` are outside the signed bytes. Compare the key fingerprint out of band when you need an independent trust anchor.
 - Exact identifier matching can miss paraphrases or transformed identifiers. A scan cannot establish that every personal-data residue has been found.
 - A misspelled Chroma collection name still returns 0 hits because an absent collection is indistinguishable from an empty one — check the collection name in stores.yaml.
 - The demo only uses temporary SQLite and text files with a reserved example email. No live store is accessed.
@@ -143,4 +162,4 @@ The following routes are implemented in the source. Choose the input that matche
 
 ## License and contributions
 
-See [LICENSE](./LICENSE). When reporting an issue, include a minimal input, the command, and the observed output.
+See [LICENSE](./LICENSE). Copyright (c) 2026 SuperMarioYL. When reporting an issue, include a minimal input, the command, and the observed output.

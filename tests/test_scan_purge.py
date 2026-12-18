@@ -1,10 +1,10 @@
-"""m1 scan + m2 purge-stub tests.
+"""Scan, purge and CLI tests.
 
 The headline test (``test_scan_locates_7_residues_across_3_stores``) is the m1
-done-criterion from ``mvp_plan.md`` §5: a user runs ``scan`` and sees the
-subject's PII leaked to 7 places across the 3 registered stores. The two-store
-variants (SQLite + trace) run without the Chroma extra so the m1 core is always
-covered; the Chroma tests skip when the optional extra is absent.
+done-criterion: a user runs ``scan`` and sees the subject's PII leaked to 7
+places across the 3 registered stores. The two-store variants (SQLite + trace)
+run without the Chroma extra so the core is always covered; the Chroma tests
+skip when the optional extra is absent.
 """
 
 from __future__ import annotations

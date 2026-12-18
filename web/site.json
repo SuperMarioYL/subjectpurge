@@ -15,12 +15,12 @@
   },
   "hero": {
     "headline": {
-      "en": "Find a subject identifier across your configured stores.",
-      "zh": "在配置的存储中定位主体标识。"
+      "en": "Locate, purge and sign a subject deletion proof.",
+      "zh": "定位、删除主体标识并签发审计证明。"
     },
     "sub": {
-      "en": "SubjectPurge scans registered stores for an explicit subject identifier and collects matching locations into a structured residue map.",
-      "zh": "SubjectPurge 在登记存储中扫描明确主体标识，将匹配位置汇总为结构化残留地图。"
+      "en": "SubjectPurge scans registered stores for an explicit subject identifier, writes a residue map, purges each confirmed hit into a hash-chained lineage ledger, and issues an ed25519-signed 等保2.0 audit proof that verifies offline.",
+      "zh": "SubjectPurge 在登记存储中扫描明确主体标识，生成残留地图；确认后逐命中删除并写入链式溯源账本，再签发可离线校验的 ed25519 等保2.0 审计证明。"
     },
     "href": "#quickstart"
   },
@@ -31,8 +31,8 @@
         "zh": "统一存储登记"
       },
       "body": {
-        "en": "Configured adapters share a locate interface.",
-        "zh": "配置适配器共用 locate 接口。"
+        "en": "Configured adapters share locate and purge interfaces.",
+        "zh": "配置适配器共用 locate 与 purge 接口。"
       }
     },
     {
@@ -47,12 +47,12 @@
     },
     {
       "title": {
-        "en": "Read before deletion",
-        "zh": "先读取再决定删除"
+        "en": "Chained lineage and audit proof",
+        "zh": "链式溯源与审计证明"
       },
       "body": {
-        "en": "The current scan produces a reviewable location map.",
-        "zh": "当前扫描生成可检查的位置地图。"
+        "en": "Each purge appends a prior_hash/self_hash record with before/after counts and an offline-verifiable ed25519 proof.",
+        "zh": "每次删除追加 prior_hash/self_hash 记录及各存储前后计数，并签发可离线校验的 ed25519 证明。"
       }
     }
   ],
@@ -63,7 +63,7 @@
     },
     "note": {
       "en": "Locate the reserved example email in temporary SQLite and text stores, purge both hits, re-scan to 0 residue, then sign and verify the audit proof offline.",
-      "zh": "Locate the reserved example email in temporary SQLite and text stores, purge both hits, re-scan to 0 residue, then sign and verify the audit proof offline."
+      "zh": "在临时 SQLite 与轨迹存储中定位保留的示例邮箱，删除两处命中并重扫为 0，再离线签发并校验审计证明。"
     },
     "source": "https://github.com/SuperMarioYL/subjectpurge/blob/main/docs/demo-results.json",
     "steps": [
@@ -83,8 +83,8 @@
       "zh": "本地上手"
     },
     "body": {
-      "en": "Create temporary SQLite and trace inputs containing demo@example.com, locate matches, and confirm the database still has both original rows. Since v0.3.0 the built wheel and sdist are attached to the GitHub Releases page.",
-      "zh": "创建含 demo@example.com 的临时 SQLite 与轨迹输入，定位匹配，并确认数据库仍保留两条原始记录。自 v0.3.0 起，构建产物 wheel 与 sdist 附件发布在 GitHub Releases 页面。"
+      "en": "Install the audit and chroma extras, create temporary SQLite and trace inputs containing demo@example.com, then scan, purge with confirmation, sign and verify offline. Since v0.3.0 the built wheel and sdist are attached to the GitHub Releases page.",
+      "zh": "安装 audit 与 chroma 依赖，创建含 demo@example.com 的临时 SQLite 与轨迹输入，然后扫描、确认删除、离线签发并校验审计证明。自 v0.3.0 起，构建产物 wheel 与 sdist 附件发布在 GitHub Releases 页面。"
     },
     "steps": [
       {
@@ -92,7 +92,7 @@
           "en": "Install from source",
           "zh": "从源码安装"
         },
-        "code": "git clone https://github.com/SuperMarioYL/subjectpurge.git\ncd subjectpurge\nuv venv .venv\nuv pip install --python .venv/bin/python -e .\nsource .venv/bin/activate"
+        "code": "git clone https://github.com/SuperMarioYL/subjectpurge.git\ncd subjectpurge\nuv venv .venv\nuv pip install --python .venv/bin/python -e \".[audit,chroma]\"\nsource .venv/bin/activate"
       },
       {
         "title": {
@@ -105,16 +105,20 @@
   },
   "limitations": [
     {
-      "en": "Purge deletes only the exact identifier matches recorded in the scan map; it does not support rollback or time-travel restore. Audit proofs sign the purge-record hash with a local ed25519 key.",
-      "zh": "清除仅删除扫描地图中记录的精确标识匹配项，不支持回滚或时间点恢复。审计证明使用本地 ed25519 密钥对清除记录哈希签名。"
+      "en": "Purge deletes only the exact identifier matches recorded in the scan map; it does not support rollback or time-travel restore. Re-scan before purging if the underlying stores changed after the scan.",
+      "zh": "清除仅删除扫描地图中记录的精确标识匹配项，不支持回滚或时间点恢复。若底层存储在扫描后发生变化，请重新扫描再执行删除。"
     },
     {
-      "en": "Exact identifier matching can miss paraphrases or transformed identifiers. A scan cannot establish that every personal-data residue has been found.",
-      "zh": "精确标识匹配可能漏掉改写或变换后的标识；扫描不能证明已找到全部个人数据残留。"
+      "en": "The ed25519 signature covers purge_record_hash; proof metadata fields such as subject_id, law_ref and signed_at are outside the signed bytes. Verify reads the public key from the companion .sig file, so compare its fingerprint out of band for an independent trust anchor.",
+      "zh": "ed25519 签名覆盖 purge_record_hash，证明中的 subject_id、law_ref、signed_at 等元数据字段不在签名范围内。verify 从同伴 .sig 文件读取公钥，用于独立信任锚点时请线下核对公钥指纹。"
     },
     {
-      "en": "The demo only uses temporary SQLite and text files with a reserved example email. No live store is accessed.",
-      "zh": "示例只使用临时 SQLite、文本文件及保留示例邮箱，不访问在线存储。"
+      "en": "Exact identifier matching can miss paraphrases or transformed identifiers. A scan cannot establish that every personal-data residue has been found. A misspelled Chroma collection name still returns 0 hits.",
+      "zh": "精确标识匹配可能漏掉改写或变换后的标识；扫描不能证明已找到全部个人数据残留。Chroma collection 名拼写错误时仍返回 0 命中。"
+    },
+    {
+      "en": "The demo only uses temporary SQLite and text files with a reserved example email. No live store is accessed. audit requires the optional audit extra; rewriting trace files and deleting database rows are destructive.",
+      "zh": "示例只使用临时 SQLite、文本文件及保留示例邮箱，不访问在线存储。audit 需要可选 audit 依赖；重写轨迹文件与删除数据库行是破坏性操作。"
     }
   ],
   "scene": {
@@ -129,8 +133,8 @@
         "zh": "从实际任务出发"
       },
       "body": {
-        "en": "A contact identifier can appear in a note row and a trace line. One store registry lets an operator locate those references together before deciding what a deletion workflow must handle.",
-        "zh": "联系标识可能同时出现在笔记行和轨迹行。一份存储登记表让操作者先集中定位这些引用，再确定删除流程需要处理什么。"
+        "en": "A contact identifier can appear in a note row, a vector record and a trace line. One store registry lets an operator locate those references together, confirm deletion, and keep an offline-checkable deletion record.",
+        "zh": "联系标识可能同时出现在笔记行、向量记录和轨迹行。一份存储登记表让操作者先集中定位这些引用，再确认删除流程，并留下可离线校验的删除凭证。"
       }
     },
     "sections": [
@@ -140,8 +144,8 @@
           "zh": "处理过程"
         },
         "body": {
-          "en": "StoreConfig constructs a supported adapter for each entry. Scanner calls locate, collects ResidueHit objects and closes adapters. Hits retain store, locator, match category and evidence hash; write_residue_map serializes the result.",
-          "zh": "StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、收集 ResidueHit 并关闭适配器。命中保留存储、定位、类别与证据哈希，write_residue_map 将结果序列化。"
+          "en": "StoreConfig validates each registered store and builds an adapter. Scanner collects ResidueHit records into residue_map.json; Purger deletes each hit and appends lineage.jsonl; AuditSigner signs the latest purge record and renders the 等保2.0 report.",
+          "zh": "StoreConfig 校验每个登记存储并创建适配器。Scanner 收集 ResidueHit 并写入 residue_map.json；Purger 逐命中删除并追加 lineage.jsonl；AuditSigner 对最新清痕记录签名并渲染等保2.0 报告。"
         },
         "image": {
           "light": "/assets/presentation/process-light.svg",
@@ -162,8 +166,8 @@
           "zh": "SubjectPurge 的工作方式"
         },
         "body": {
-          "en": "StoreConfig constructs a supported adapter for each entry. Scanner calls locate, collects ResidueHit objects and closes adapters. Hits retain store, locator, match category and evidence hash; write_residue_map serializes the result.",
-          "zh": "StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、收集 ResidueHit 并关闭适配器。命中保留存储、定位、类别与证据哈希，write_residue_map 将结果序列化。"
+          "en": "StoreConfig constructs a supported adapter for each entry. Scanner calls locate, collects ResidueHit objects and closes adapters; Purger calls purge per hit and appends lineage.jsonl; AuditSigner signs the latest purge record and renders the 等保2.0 report.",
+          "zh": "StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、收集 ResidueHit 并关闭适配器；Purger 逐命中调用 purge 并写入 lineage.jsonl；AuditSigner 对最新清痕记录签名并渲染等保2.0 报告。"
         },
         "image": {
           "light": "/assets/presentation/architecture-light.svg",
@@ -208,8 +212,8 @@
           "zh": "配置"
         },
         "body": {
-          "en": "stores.yaml lists id, kind, path or glob and adapter settings. SQLite uses table and text_columns; Chroma uses collection and requires the optional chroma extra. graph is declared in the schema but no built-in adapter is registered. operator and law_ref are metadata, not compliance validation.",
-          "zh": "stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 table 和 text_columns；Chroma 使用 collection 并需要可选 chroma 依赖。schema 声明 graph，但未注册内置适配器。operator 与 law_ref 是元数据，不执行合规验证。"
+          "en": "stores.yaml lists id, kind, path or glob and adapter settings. SQLite uses table and text_columns; Chroma uses collection and requires the optional chroma extra; trace_text anchors relative globs to the config directory. Unknown keys and misregistered stores fail loud instead of producing a false-clean 0-hit scan. graph is declared in the schema but no built-in adapter is registered. operator and law_ref are metadata, not compliance validation.",
+          "zh": "stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 table 和 text_columns；Chroma 使用 collection 并需要可选 chroma 依赖；trace_text 的相对 glob 以配置所在目录为基准。未知键与错误登记会报错退出，而不是生成虚假的 0 命中结果。schema 声明 graph，但未注册内置适配器。operator 与 law_ref 是元数据，不执行合规验证。"
         }
       },
       {
@@ -218,10 +222,10 @@
           "zh": "进一步使用"
         },
         "body": {
-          "en": "The CLI exposes the following operations. Commands after the example use your own paths or identifiers.",
-          "zh": "CLI 提供以下操作。示例之外的命令需要替换成你的文件路径或标识。"
+          "en": "The CLI exposes scan, purge, audit and verify. Commands after the example use your own paths or identifiers.",
+          "zh": "CLI 提供 scan、purge、audit 与 verify。示例之外的命令需要替换成你的文件路径或标识。"
         },
-        "code": "subjectpurge scan --subject demo@example.com --config stores.yaml --out residue_map.json"
+        "code": "subjectpurge scan --subject demo@example.com --config stores.yaml --out residue_map.json\nsubjectpurge purge --subject demo@example.com --config stores.yaml --confirm --residue residue_map.json --out lineage.jsonl\nsubjectpurge audit --subject demo@example.com --residue residue_map.json --lineage lineage.jsonl --out audit_proof.json\nsubjectpurge verify audit_proof.json"
       }
     ]
   }
