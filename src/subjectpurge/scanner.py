@@ -8,6 +8,8 @@ and merges the results into a single ``ResidueMap`` (the m1 deliverable).
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -80,14 +82,28 @@ class Scanner:
 
 
 def write_residue_map(residue: ResidueMap, out: str | Path = "residue_map.json") -> Path:
-    """Persist a ``ResidueMap`` as pretty JSON (UTF-8, sorted stores)."""
+    """Persist a ``ResidueMap`` as pretty JSON (UTF-8), atomically.
+
+    The payload is serialized and written to a same-directory temp file that is
+    flushed, fsynced and then ``os.replace``d over ``out``. A failed or partial
+    write therefore never truncates a pre-existing valid residue map; the temp
+    file is removed on failure and the exception is re-raised.
+    """
     out_path = Path(out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = residue.model_dump(mode="json")
-    out_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=out_path.parent, prefix=f".{out_path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return out_path
 
 

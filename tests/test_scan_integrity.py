@@ -13,6 +13,7 @@ Regressions for the v0.2.0 fix milestones:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import yaml
 from typer.testing import CliRunner
 
 from subjectpurge import audit as audit_mod
+from subjectpurge import scanner as scanner_mod
 from subjectpurge.cli import app
 from subjectpurge.config import StoreConfig
 from subjectpurge.models import sha256_hex
@@ -317,3 +319,110 @@ def test_cli_audit_threads_options_into_entrypoint(monkeypatch):
         "lineage": "custom-lineage.jsonl",
         "out": "custom-proof.json",
     }
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — residue_map.json writes are atomic
+# --------------------------------------------------------------------------- #
+
+
+def _seed_sqlite_and_config(tmp_path: Path) -> Path:
+    db = tmp_path / "agent.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE memories (session TEXT, content TEXT)")
+    conn.execute("INSERT INTO memories VALUES ('sess-A', ?)", (f"transcript: {SUBJECT}",))
+    conn.commit()
+    conn.close()
+    return _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "claude_mem",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "memories",
+                "text_columns": ["content"],
+            }
+        ],
+    )
+
+
+def _seed_valid_residue_map(path: Path) -> bytes:
+    payload = {
+        "schema_version": "1",
+        "subject_id": SUBJECT,
+        "scanned_at": "2026-12-18T00:00:00Z",
+        "operator": "sre-alice",
+        "hits": [],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    path.write_bytes(raw)
+    return raw
+
+
+def test_residue_map_replace_failure_preserves_previous_map(tmp_path, monkeypatch):
+    """A failing atomic replace must leave the seeded valid map byte-identical
+    and clean up the temp file."""
+    stores_yaml = _seed_sqlite_and_config(tmp_path)
+    out = tmp_path / "residue_map.json"
+    prior = _seed_valid_residue_map(out)
+
+    def fail_replace(src, dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(scanner_mod.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        scan(SUBJECT, stores_yaml, out)
+
+    assert out.read_bytes() == prior
+    assert json.loads(out.read_text(encoding="utf-8"))["subject_id"] == SUBJECT
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "agent.db",
+        "residue_map.json",
+        "stores.yaml",
+    ]
+
+
+def test_residue_map_fsync_failure_preserves_previous_map_and_removes_temp(tmp_path, monkeypatch):
+    """A failure after writing the temp file (e.g. fsync) must not touch the
+    previous map and must remove the temp file."""
+    stores_yaml = _seed_sqlite_and_config(tmp_path)
+    out = tmp_path / "residue_map.json"
+    prior = _seed_valid_residue_map(out)
+
+    def fail_fsync(fd):
+        raise OSError("simulated fsync failure")
+
+    monkeypatch.setattr(scanner_mod.os, "fsync", fail_fsync)
+    with pytest.raises(OSError, match="simulated fsync failure"):
+        scan(SUBJECT, stores_yaml, out)
+
+    assert out.read_bytes() == prior
+    assert json.loads(out.read_text(encoding="utf-8"))["subject_id"] == SUBJECT
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_residue_map_write_bytes_match_legacy_format_and_leave_no_temp(
+    three_store_fixture,
+):
+    """A successful scan keeps the exact pretty-JSON UTF-8 bytes and leaves no
+    temp file behind."""
+    fx = three_store_fixture
+    residue = scan(SUBJECT, fx["stores_yaml"], fx["residue_out"])
+    expected = json.dumps(residue.model_dump(mode="json"), ensure_ascii=False, indent=2).encode(
+        "utf-8"
+    )
+    assert fx["residue_out"].read_bytes() == expected
+    assert json.loads(expected)["subject_id"] == SUBJECT
+    assert not list(fx["root"].glob("*.tmp"))
+
+
+def test_scan_failure_before_write_leaves_seeded_map_byte_identical(tmp_path):
+    stores_yaml = _seed_sqlite_and_config(tmp_path)
+    out = tmp_path / "residue_map.json"
+    prior = _seed_valid_residue_map(out)
+
+    with pytest.raises(ValueError, match="non-empty"):
+        scan("   ", stores_yaml, out)
+
+    assert out.read_bytes() == prior
