@@ -14,17 +14,19 @@ Regressions for the v0.2.0 fix milestones:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from subjectpurge import audit as audit_mod
 from subjectpurge import scanner as scanner_mod
 from subjectpurge.cli import app
-from subjectpurge.config import StoreConfig
+from subjectpurge.config import StoreConfig, SubjectPurgeConfig
 from subjectpurge.models import sha256_hex
 from subjectpurge.scanner import build_adapter, scan
 
@@ -426,3 +428,317 @@ def test_scan_failure_before_write_leaves_seeded_map_byte_identical(tmp_path):
         scan("   ", stores_yaml, out)
 
     assert out.read_bytes() == prior
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — SQLite true rowid through an unshadowed alias
+# --------------------------------------------------------------------------- #
+
+
+def _seed_sqlite_table(db: Path, create_sql: str, rows: list[tuple]) -> None:
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(create_sql)
+        if rows:
+            placeholders = ", ".join("?" for _ in rows[0])
+            conn.executemany(
+                f"INSERT INTO {create_sql.split('(')[0].split()[-1]} VALUES ({placeholders})",
+                rows,
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_sqlite_declared_rowid_column_emits_true_rowid_locators(tmp_path):
+    """An ordinary TEXT column named rowid must not shadow the true rowid."""
+    db = tmp_path / "agent.db"
+    _seed_sqlite_table(
+        db,
+        "CREATE TABLE memories (rowid TEXT, content TEXT)",
+        [
+            ("dup", f"transcript for {SUBJECT}"),
+            ("dup", f"follow-up for {SUBJECT}"),
+        ],
+    )
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "claude_mem",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "memories",
+                "text_columns": ["content"],
+            }
+        ],
+    )
+    residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert sorted(h.locator for h in residue.hits) == [
+        "memories:rowid=1:content",
+        "memories:rowid=2:content",
+    ]
+
+
+def test_sqlite_declared_sp_rowid_alias_column_emits_true_rowid_locators(tmp_path):
+    """A declared __sp_rowid__ column must not collide with the rowid alias."""
+    db = tmp_path / "agent.db"
+    _seed_sqlite_table(
+        db,
+        "CREATE TABLE memories (__sp_rowid__ TEXT, content TEXT)",
+        [
+            ("same", f"transcript for {SUBJECT}"),
+            ("same", f"follow-up for {SUBJECT}"),
+        ],
+    )
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "claude_mem",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "memories",
+                "text_columns": ["content"],
+            }
+        ],
+    )
+    residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert sorted(h.locator for h in residue.hits) == [
+        "memories:rowid=1:content",
+        "memories:rowid=2:content",
+    ]
+
+
+def test_sqlite_without_rowid_table_keeps_first_column_fallback(tmp_path):
+    """A genuinely WITHOUT ROWID table keeps the documented first-column identity."""
+    db = tmp_path / "agent.db"
+    _seed_sqlite_table(
+        db,
+        "CREATE TABLE kv (k TEXT PRIMARY KEY, content TEXT) WITHOUT ROWID",
+        [
+            ("a", f"transcript for {SUBJECT}"),
+            ("b", f"follow-up for {SUBJECT}"),
+        ],
+    )
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "claude_mem",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "kv",
+                "text_columns": ["content"],
+            }
+        ],
+    )
+    residue = scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+    assert sorted(h.locator for h in residue.hits) == [
+        "kv:rowid=a:content",
+        "kv:rowid=b:content",
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — unknown stores.yaml keys fail schema validation
+# --------------------------------------------------------------------------- #
+
+
+def test_config_rejects_unknown_sqlite_store_key(tmp_path):
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "notes_db",
+                "kind": "sqlite",
+                "path": str(tmp_path / "agent.db"),
+                "table": "notes",
+                "tabel": "notes",
+            }
+        ],
+    )
+    with pytest.raises(ValidationError, match="tabel"):
+        SubjectPurgeConfig.from_yaml(stores_yaml)
+
+
+def test_config_rejects_unknown_chroma_store_key(tmp_path):
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "vec_index",
+                "kind": "chroma",
+                "path": str(tmp_path / "chroma"),
+                "collecton": "agent_memory",
+            }
+        ],
+    )
+    with pytest.raises(ValidationError, match="collecton"):
+        SubjectPurgeConfig.from_yaml(stores_yaml)
+
+
+def test_config_rejects_unknown_top_level_key(tmp_path):
+    stores_yaml = tmp_path / "stores.yaml"
+    stores_yaml.write_text(
+        yaml.safe_dump({"operator": "sre-alice", "stores": [], "extra_key": 1}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="extra_key"):
+        SubjectPurgeConfig.from_yaml(stores_yaml)
+
+
+def test_cli_scan_misspelled_table_key_fails_loud_and_control_hits(tmp_path):
+    db = tmp_path / "agent.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE memories (content TEXT)")
+    conn.execute("INSERT INTO memories VALUES ('clean default table')")
+    conn.execute("CREATE TABLE notes (content TEXT)")
+    conn.execute("INSERT INTO notes VALUES (?)", (f"contact {SUBJECT}",))
+    conn.commit()
+    conn.close()
+
+    out = tmp_path / "residue_map.json"
+    misspelled = _write_stores_yaml(
+        tmp_path / "wrong.yaml",
+        [
+            {
+                "id": "claude_mem",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "memories",
+                "tabel": "notes",
+                "text_columns": ["content"],
+            }
+        ],
+    )
+    result = runner.invoke(
+        app,
+        ["scan", "--subject", SUBJECT, "--config", str(misspelled), "--out", str(out)],
+    )
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error:")
+    assert "tabel" in result.stderr
+    assert "Traceback" not in result.output
+    assert not out.exists()
+
+    correct = _write_stores_yaml(
+        tmp_path / "right.yaml",
+        [
+            {
+                "id": "claude_mem",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "notes",
+                "text_columns": ["content"],
+            }
+        ],
+    )
+    residue = scan(SUBJECT, correct, out)
+    assert residue.total == 1
+    assert residue.hits[0].locator == "notes:rowid=1:content"
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — SQLite text_columns resolve case-insensitively
+# --------------------------------------------------------------------------- #
+
+
+def _seed_case_db(tmp_path: Path) -> Path:
+    db = tmp_path / "agent.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE memories (content TEXT, phone TEXT, summary TEXT)")
+    conn.execute(
+        "INSERT INTO memories VALUES (?, ?, ?)",
+        (f"contact {SUBJECT}", "n/a", f"summary mentions {SUBJECT}"),
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _scan_with_text_columns(tmp_path: Path, db: Path, columns: list[str]):
+    stores_yaml = _write_stores_yaml(
+        tmp_path / "stores.yaml",
+        [
+            {
+                "id": "notes_db",
+                "kind": "sqlite",
+                "path": str(db),
+                "table": "memories",
+                "text_columns": columns,
+            }
+        ],
+    )
+    return scan(SUBJECT, stores_yaml, tmp_path / "residue_map.json")
+
+
+def test_sqlite_text_columns_resolve_case_insensitively(tmp_path):
+    db = _seed_case_db(tmp_path)
+    for columns in (["Content", "phone"], ["content", "phone"], ["CONTENT", "PHONE"]):
+        residue = _scan_with_text_columns(tmp_path, db, columns)
+        assert residue.total == 1, columns
+        hit = residue.hits[0]
+        assert hit.locator == "memories:rowid=1:content"
+        assert hit.residue_kind == "embedded"
+
+
+def test_sqlite_text_columns_duplicate_case_variants_emit_one_locator(tmp_path):
+    db = tmp_path / "agent.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE memories (content TEXT, phone TEXT)")
+    conn.execute("INSERT INTO memories VALUES (?, ?)", (f"contact {SUBJECT}", f"call {SUBJECT}"))
+    conn.commit()
+    conn.close()
+
+    residue = _scan_with_text_columns(tmp_path, db, ["Content", "content"])
+    assert residue.total == 1
+    assert residue.hits[0].locator == "memories:rowid=1:content"
+
+    ordered = _scan_with_text_columns(tmp_path, db, ["Phone", "content"])
+    assert [h.locator for h in ordered.hits] == [
+        "memories:rowid=1:phone",
+        "memories:rowid=1:content",
+    ]
+
+
+def test_sqlite_text_columns_matching_no_schema_column_raise(tmp_path):
+    db = _seed_case_db(tmp_path)
+    with pytest.raises(ValueError, match=r"'notes_db'.*text_columns.*memories"):
+        _scan_with_text_columns(tmp_path, db, ["not_a_real_column"])
+
+
+# --------------------------------------------------------------------------- #
+# v0.5.0 — relative trace globs anchor to the config directory
+# --------------------------------------------------------------------------- #
+
+
+def test_relative_trace_glob_anchors_to_config_directory(tmp_path):
+    proj = tmp_path / "proj"
+    trace_dir = proj / "traces" / "sub"
+    trace_dir.mkdir(parents=True)
+    log = trace_dir / "a.log"
+    log.write_text("user 13800138000 arrived\n", encoding="utf-8")
+    stores_yaml = proj / "stores.yaml"
+    _write_stores_yaml(
+        stores_yaml,
+        [{"id": "traces", "kind": "trace_text", "glob": "traces/**/*.log"}],
+    )
+    config = SubjectPurgeConfig.from_yaml(stores_yaml)
+    assert config.stores[0].glob == os.path.join(str(proj.resolve()), "traces/**/*.log")
+
+    other = tmp_path / "other"
+    other.mkdir()
+    cwd = Path.cwd()
+    try:
+        os.chdir(proj)
+        first = scan(SUBJECT, stores_yaml, tmp_path / "map1.json")
+        os.chdir(other)
+        second = scan(SUBJECT, stores_yaml, tmp_path / "map2.json")
+    finally:
+        os.chdir(cwd)
+    assert first.total == 1 and second.total == 1
+    assert first.hits[0].locator == second.hits[0].locator
+    file_part, _, offset = first.hits[0].locator.rpartition(":offset=")
+    assert file_part == os.path.realpath(log)
+    assert int(offset) == log.read_bytes().find(SUBJECT.encode())

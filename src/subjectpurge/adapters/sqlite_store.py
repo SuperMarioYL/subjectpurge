@@ -37,6 +37,11 @@ _DIRECT_PII_COLUMN_HINTS = (
 # would fall back to a non-unique first-column identity in their locators.
 _ROWID_ALIAS = "__sp_rowid__"
 
+# SQLite's three names for the hidden true rowid, in lookup order. A table may
+# declare an ordinary column named rowid (or _rowid_ / oid); that column shadows
+# the corresponding hidden name, so pick the first name no declared column uses.
+_ROWID_CANDIDATES = ("rowid", "_rowid_", "oid")
+
 
 def _is_direct_pii_column(column: str) -> bool:
     lc = column.lower()
@@ -84,24 +89,38 @@ class SQLiteAdapter(Adapter):
         except sqlite3.Error:
             return []
 
-    def _select_rows(self, conn: sqlite3.Connection) -> list[sqlite3.Row]:
-        # The rowid alias makes every locator resolvable to a true rowid even
-        # when the table has no explicit rowid column. WITHOUT-ROWID tables
-        # reject the alias; for those, fall back to a plain SELECT * (the
-        # first-column identity in _rowid_of).
-        try:
-            cur = conn.execute(f'SELECT *, rowid AS "{_ROWID_ALIAS}" FROM "{self.table}"')
-        except sqlite3.OperationalError:
-            cur = conn.execute(f'SELECT * FROM "{self.table}"')
-        return cur.fetchall()
+    def _rowid_selector(self, columns: list[str]) -> tuple[str, str] | None:
+        """Choose an unshadowed true-rowid expression and a collision-free alias."""
+        declared = {column.lower() for column in columns}
+        expression = next((name for name in _ROWID_CANDIDATES if name not in declared), None)
+        if expression is None:
+            return None
+        alias = _ROWID_ALIAS
+        while alias.lower() in declared:
+            alias = f"{alias}_"
+        return expression, alias
 
-    def _rowid_of(self, row: sqlite3.Row) -> Any:
-        keys = row.keys()
-        if "rowid" in keys:
-            return row["rowid"]
-        if _ROWID_ALIAS in keys:
-            return row[_ROWID_ALIAS]
-        # fall back to the first column value as the row identity
+    def _select_rows(
+        self, conn: sqlite3.Connection, selector: tuple[str, str] | None
+    ) -> tuple[list[sqlite3.Row], str | None]:
+        # Reading the hidden rowid through an unshadowed name keeps locators
+        # unique even when the table declares an ordinary column named rowid or
+        # __sp_rowid__. WITHOUT-ROWID tables reject every rowid name; for those
+        # the plain SELECT * falls back to the first-column identity in _rowid_of.
+        if selector is not None:
+            expression, alias = selector
+            try:
+                cur = conn.execute(f'SELECT *, {expression} AS "{alias}" FROM "{self.table}"')
+                return cur.fetchall(), alias
+            except sqlite3.OperationalError:
+                pass
+        cur = conn.execute(f'SELECT * FROM "{self.table}"')
+        return cur.fetchall(), None
+
+    def _rowid_of(self, row: sqlite3.Row, true_rowid_alias: str | None) -> Any:
+        if true_rowid_alias is not None and true_rowid_alias in row.keys():
+            return row[true_rowid_alias]
+        # WITHOUT ROWID table (or no accessible rowid name): use the first column
         return row[0]
 
     def locate(self, subject_id: str) -> list[ResidueHit]:
@@ -114,10 +133,23 @@ class SQLiteAdapter(Adapter):
                 f"sqlite store {self.store_id!r}: cannot read table "
                 f"{self.table!r} from {self.path!r} — does the table exist?"
             )
-        scan_cols = list(dict.fromkeys(c for c in self.text_columns if c in present)) or present
+        # Resolve configured column names against the real schema spelling,
+        # case-insensitively, preserving configured order and dropping duplicates.
+        column_by_lower = {name.lower(): name for name in present}
+        scan_cols: list[str] = []
+        for configured in self.text_columns:
+            schema_name = column_by_lower.get(configured.lower())
+            if schema_name is not None and schema_name not in scan_cols:
+                scan_cols.append(schema_name)
+        if not scan_cols:
+            raise ValueError(
+                f"sqlite store {self.store_id!r}: configured text_columns "
+                f"{self.text_columns!r} match no column in table {self.table!r}"
+            )
+        rows, rowid_alias = self._select_rows(conn, self._rowid_selector(present))
         hits: list[ResidueHit] = []
-        for row in self._select_rows(conn):
-            rowid = self._rowid_of(row)
+        for row in rows:
+            rowid = self._rowid_of(row, rowid_alias)
             for col in scan_cols:
                 if col not in row.keys():
                     continue

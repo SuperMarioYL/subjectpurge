@@ -25,17 +25,20 @@ Example::
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 StoreKind = Literal["sqlite", "chroma", "trace_text", "graph"]
 
 
 class StoreConfig(BaseModel):
     """One registered store the scanner fans out to."""
+
+    model_config = ConfigDict(extra="forbid")
 
     id: str = Field(description="short id used in residue_map.json + lineage")
     kind: StoreKind = Field(description="adapter kind: sqlite | chroma | trace_text | graph")
@@ -54,6 +57,8 @@ class StoreConfig(BaseModel):
 class SubjectPurgeConfig(BaseModel):
     """Top-level ``stores.yaml`` model."""
 
+    model_config = ConfigDict(extra="forbid")
+
     operator: str = Field(default="operator", description="合规/SRE account on the on-prem box")
     law_ref: str = Field(default="PIPL-47", description="regulation the audit proof cites")
     stores: list[StoreConfig] = Field(default_factory=list)
@@ -71,10 +76,30 @@ class SubjectPurgeConfig(BaseModel):
             raise ValueError(f"duplicate store id(s): {', '.join(sorted(set(duplicates)))}")
         return self
 
+    def _anchor_trace_globs(self, config_path: Path) -> None:
+        """Resolve relative trace globs against the directory holding ``stores.yaml``.
+
+        A relative glob would otherwise depend on the caller's cwd, so the same
+        config scanned from another directory would point at a different (or
+        missing) set of files. Absolute globs are kept as-is; ``~`` is expanded.
+        """
+        base_dir = config_path.resolve().parent
+        for store in self.stores:
+            if store.kind != "trace_text" or not store.glob:
+                continue
+            expanded = os.path.expanduser(store.glob)
+            if not os.path.isabs(expanded):
+                store.glob = os.path.normpath(os.path.join(str(base_dir), expanded))
+            elif expanded != store.glob:
+                store.glob = expanded
+
     @classmethod
     def from_yaml(cls, path: str | Path) -> SubjectPurgeConfig:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        return cls.model_validate(data)
+        config_path = Path(path)
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        config = cls.model_validate(data)
+        config._anchor_trace_globs(config_path)
+        return config
 
     @classmethod
     def from_dict(cls, data: dict) -> SubjectPurgeConfig:
