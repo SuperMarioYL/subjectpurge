@@ -9,17 +9,18 @@
 
 # subjectpurge
 
-**在配置的存储中定位主体标识。**
+**在配置的存储中定位、删除主体标识并签发审计证明。**
 
-SubjectPurge 在登记存储中扫描明确主体标识，将匹配位置汇总为结构化残留地图。
+SubjectPurge 在登记存储中扫描明确主体标识，生成残留地图；确认后逐命中删除并写入链式溯源账本，再签发可离线校验的 ed25519 等保2.0 审计证明。
 
 ## 为什么需要它
 
-联系标识可能同时出现在笔记行和轨迹行。一份存储登记表让操作者先集中定位这些引用，再确定删除流程需要处理什么。
+联系标识可能同时出现在笔记行和轨迹行。一份存储登记表让操作者先集中定位这些引用，再确认删除流程，并留下可离线校验的删除凭证。
 
-- **统一存储登记** — 配置适配器共用 locate 接口。
+- **统一存储登记** — 配置适配器共用 locate 与 purge 接口。
 - **可追踪位置** — 每个命中携带存储位置与证据哈希。
-- **先读取再决定删除** — 当前扫描生成可检查的位置地图。
+- **链式溯源** — 每次删除追加一条带 prior_hash/self_hash 的 lineage 记录，并记录各存储删除前后的计数。
+- **离线审计证明** — ed25519 分离签名、等保2.0 报告与离线 verify。
 
 ## 架构
 
@@ -30,14 +31,15 @@ SubjectPurge 在登记存储中扫描明确主体标识，将匹配位置汇总�
   <img src="./assets/presentation/architecture-light.svg" width="960" alt="Architecture diagram">
 </picture>
 
-StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、收集 ResidueHit 并关闭适配器。命中保留存储、定位、类别与证据哈希，write_residue_map 将结果序列化。
+StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、收集 ResidueHit 并关闭适配器；Purger 逐命中调用 purge 并写入 lineage.jsonl；AuditSigner 对最新清痕记录签名并渲染等保2.0 报告。
 
 | 组件 | 职责 |
 | --- | --- |
 | `Store registry` | subjectpurge/config.py |
-| `Read adapters` | SQLite / trace / optional Chroma |
+| `Adapters` | SQLite / trace / optional Chroma（locate + purge） |
 | `Subject scanner` | subjectpurge/scanner.py |
-| `ResidueMap` | Matched locations and hashes |
+| `Purger` | subjectpurge/purger.py — 逐命中删除 + 链式 lineage |
+| `Audit signer` | subjectpurge/audit.py — ed25519 签名 + 等保2.0 报告 + verify |
 
 ## 安装与快速上手
 
@@ -47,11 +49,11 @@ StoreConfig 为每个条目创建支持的适配器。Scanner 调用 locate、�
 git clone https://github.com/SuperMarioYL/subjectpurge.git
 cd subjectpurge
 uv venv .venv
-uv pip install --python .venv/bin/python -e .
+uv pip install --python .venv/bin/python -e ".[audit]"
 source .venv/bin/activate
 ```
 
-创建含 demo@example.com 的临时 SQLite 与轨迹输入，定位匹配，并确认数据库仍保留两条原始记录。
+创建含 demo@example.com 的临时 SQLite 与轨迹输入，扫描定位两处命中，确认删除并重扫为 0，随后离线签发并校验审计证明。
 
 ```bash
 .venv/bin/python examples/presentation-demo.py
@@ -66,7 +68,7 @@ source .venv/bin/activate
   <img src="./assets/presentation/process-light.svg" width="960" alt="Process diagram">
 </picture>
 
-The subject is located in both stores while the SQLite row count remains unchanged.
+扫描定位两处命中后，确认删除并重扫为 0，数据库仅保留未命中的原始行；审计证明离线校验通过。
 
 ```text
 {
@@ -85,6 +87,9 @@ The subject is located in both stores while the SQLite row count remains unchang
   ]
 }
 database rows after scan: 2
+residue hits after purge: 0
+database rows after purge: 1
+audit verified: True
 ```
 
 完整命令与输出保存在 [docs/demo-results.json](./docs/demo-results.json). 输入和复现代码均随仓提供。
@@ -99,6 +104,9 @@ CLI 提供以下操作。示例之外的命令需要替换成你的文件路径�
 
 ```bash
 subjectpurge scan --subject demo@example.com --config stores.yaml --out residue_map.json
+subjectpurge purge --subject demo@example.com --config stores.yaml --confirm --residue residue_map.json --out lineage.jsonl
+subjectpurge audit --subject demo@example.com --residue residue_map.json --lineage lineage.jsonl --out audit_proof.json
+subjectpurge verify audit_proof.json
 ```
 
 ## 配置
@@ -118,19 +126,20 @@ stores.yaml 列出 id、kind、path 或 glob 与适配设置。SQLite 使用 tab
 
 | 路径 | 已实现职责 |
 | --- | --- |
-| SQLite | Configured text columns |
-| Trace text | Configured local glob |
-| Chroma optional extra | Stored document matching |
-| Residue JSON | Location map for review |
+| SQLite | Configured columns: locate + row purge |
+| Trace text | Configured glob: locate + subject-byte purge |
+| Chroma optional extra | Stored document locate + id purge |
+| Residue JSON / lineage / audit | Reviewable map, hash-chained ledger, signed proof |
 
 ## 限制与后续方向
 
-- purge、audit 与 verify 尚未实现。当前版本定位引用，不删除数据，也不签发审计证明。
+- `purge` 会删除命中的 SQLite 行、Chroma 向量记录并从轨迹文件中移除主体字节；删除不可回滚（自动回滚不在范围内）。未带 `--confirm` 时会拒绝执行。
+- `verify` 使用随 `.sig` 提供的 ed25519 公钥离线校验签名；用于独立信任锚点时，请通过线下渠道核对公钥指纹。
 - 精确标识匹配可能漏掉改写或变换后的标识；扫描不能证明已找到全部个人数据残留。
 - Chroma collection 名拼写错误时仍会返回 0 命中（不存在的集合与空集合无法区分），请核对 stores.yaml 中的 collection 名。
 - 示例只使用临时 SQLite、文本文件及保留示例邮箱，不访问在线存储。
 
-逐命中删除、链式溯源和签名审计输出属于后续里程碑，需要分别实现与验证。
+`audit` 需要可选 `audit` 依赖（`cryptography` + `jinja2`）；`purge` 重写轨迹文件与删除数据库行，底层文件被外部篡改不属于本工具防护范围。
 
 ## 许可与贡献
 

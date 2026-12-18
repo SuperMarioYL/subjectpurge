@@ -12,6 +12,7 @@ from __future__ import annotations
 import glob as glob_module
 import os
 import re
+import tempfile
 
 from subjectpurge.adapters.base import Adapter
 from subjectpurge.models import AdapterKind, ResidueHit, sha256_hex
@@ -94,3 +95,50 @@ class TraceTextAdapter(Adapter):
                 )
                 search_from = idx + len(needle)
         return hits
+
+    def purge(self, hit: ResidueHit, subject_id: str | None = None) -> bool:
+        """Remove the subject's bytes at the locator offset; False if gone."""
+        if not subject_id:
+            raise ValueError(
+                f"trace store {self.store_id!r}: purging a trace hit needs the subject id"
+            )
+        file_part, marker, offset_text = hit.locator.rpartition(":offset=")
+        if not marker or not file_part:
+            raise ValueError(f"trace store {self.store_id!r}: malformed locator {hit.locator!r}")
+        try:
+            offset = int(offset_text)
+        except ValueError as exc:
+            raise ValueError(
+                f"trace store {self.store_id!r}: malformed offset in {hit.locator!r}"
+            ) from exc
+        if not os.path.isfile(file_part):
+            raise FileNotFoundError(
+                f"trace store {self.store_id!r}: no trace file at {file_part!r}"
+            )
+        needle = subject_id.encode("utf-8")
+        try:
+            with open(file_part, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            raise OSError(
+                f"trace store {self.store_id!r}: cannot read {file_part!r}: {exc}"
+            ) from exc
+        if offset < 0 or raw[offset : offset + len(needle)] != needle:
+            # already purged (or the locator no longer matches the bytes)
+            return False
+        new_raw = raw[:offset] + raw[offset + len(needle) :]
+        directory = os.path.dirname(os.path.abspath(file_part))
+        fd, tmp_name = tempfile.mkstemp(dir=directory, prefix=".trace-purge-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(new_raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, file_part)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return True

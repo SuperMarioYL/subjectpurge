@@ -173,6 +173,45 @@ class SQLiteAdapter(Adapter):
                 )
         return hits
 
+    def purge(self, hit: ResidueHit, subject_id: str | None = None) -> bool:
+        """Delete the row carrying ``hit``; return False if it was already gone."""
+        prefix = f"{self.table}:rowid="
+        if not hit.locator.startswith(prefix):
+            raise ValueError(
+                f"sqlite store {self.store_id!r}: locator {hit.locator!r} does not "
+                f"belong to table {self.table!r}"
+            )
+        rowid_text, _, _column = hit.locator[len(prefix) :].rpartition(":")
+        if not rowid_text:
+            raise ValueError(f"sqlite store {self.store_id!r}: malformed locator {hit.locator!r}")
+        conn = self._connect()
+        present = self._columns()
+        if not present:
+            raise ValueError(
+                f"sqlite store {self.store_id!r}: cannot read table "
+                f"{self.table!r} from {self.path!r} — does the table exist?"
+            )
+        selector = self._rowid_selector(present)
+        if selector is not None:
+            expression, _alias = selector
+            try:
+                # confirm the hidden rowid name is usable (WITHOUT ROWID rejects it)
+                conn.execute(f'SELECT {expression} FROM "{self.table}" LIMIT 1')
+            except sqlite3.OperationalError:
+                selector = None
+        if selector is not None:
+            expression = selector[0]
+            value: Any = int(rowid_text) if rowid_text.lstrip("-").isdigit() else rowid_text
+            cur = conn.execute(f'DELETE FROM "{self.table}" WHERE {expression} = ?', (value,))
+        else:
+            # WITHOUT ROWID fallback: the locator carries the first-column value
+            first_column = present[0]
+            cur = conn.execute(
+                f'DELETE FROM "{self.table}" WHERE "{first_column}" = ?', (rowid_text,)
+            )
+        conn.commit()
+        return cur.rowcount > 0
+
     def close(self) -> None:
         if self._conn is not None:
             self._conn.close()

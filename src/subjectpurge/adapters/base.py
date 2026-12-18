@@ -31,17 +31,15 @@ class Adapter(ABC):
         """Return every PII residue of ``subject_id`` found in this store."""
         raise NotImplementedError
 
-    def purge(self, hit: ResidueHit) -> bool:
-        """m2: delete one located residue and return True if a row was removed.
+    def purge(self, hit: ResidueHit, subject_id: str | None = None) -> bool:
+        """Delete one located residue and return True if residue was removed.
 
-        Not in this m1 build — the deletion + hash-chained lineage pipeline is
-        the m2 milestone. Adapters declare the contract now so m2 can fill it in
-        without touching the scanner.
+        ``subject_id`` lets adapters whose locator is an offset (trace text)
+        remove the exact bytes of the subject; row/vector adapters use the
+        locator alone. A hit that is already gone returns False so a re-run is
+        idempotent.
         """
-        raise NotImplementedError(
-            f"purge() for {self.kind!r} is the m2 milestone (per-hit deletion + "
-            "hash-chained lineage.jsonl). Not implemented in this m1 build."
-        )
+        raise NotImplementedError(f"purge() is not implemented for {self.kind!r}")
 
     def close(self) -> None:
         """Release any file handles / connections. Default: no-op."""

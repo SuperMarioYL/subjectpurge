@@ -125,6 +125,8 @@ class PurgeRecord(BaseModel):
     operator: str
     prior_hash: str = GENESIS_HASH
     self_hash: str = ""
+    before_counts: dict[str, int] = Field(default_factory=dict)
+    after_counts: dict[str, int] = Field(default_factory=dict)
 
     def chain_payload(self) -> str:
         """Canonical payload over which ``self_hash`` is computed."""

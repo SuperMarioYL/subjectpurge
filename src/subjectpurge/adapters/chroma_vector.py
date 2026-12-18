@@ -108,3 +108,29 @@ class ChromaAdapter(Adapter):
                 )
             )
         return hits
+
+    def purge(self, hit: ResidueHit, subject_id: str | None = None) -> bool:
+        """Delete the vector record carrying ``hit``; False if already absent."""
+        prefix = f"{self.collection_name}:id="
+        if not hit.locator.startswith(prefix):
+            raise ValueError(
+                f"chroma store {self.store_id!r}: locator {hit.locator!r} does not "
+                f"belong to collection {self.collection_name!r}"
+            )
+        vector_id = hit.locator[len(prefix) :]
+        client = self._client()
+        try:
+            present = {getattr(c, "name", c) for c in client.list_collections()}
+            if self.collection_name not in present:
+                return False
+            collection = client.get_collection(self.collection_name)
+            existing = collection.get(ids=[vector_id])
+            if not existing.get("ids"):
+                return False
+            collection.delete(ids=[vector_id])
+        except Exception as exc:
+            raise ValueError(
+                f"chroma store {self.store_id!r}: cannot delete id {vector_id!r} "
+                f"from collection {self.collection_name!r} at {self.path!r}: {exc}"
+            ) from exc
+        return True

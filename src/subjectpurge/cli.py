@@ -1,9 +1,10 @@
 """``subjectpurge`` CLI — typer app with scan / purge / audit / verify subcommands.
 
-m1 ships ``scan`` end-to-end (locate every PII residue of a subject across the
-registered stores, write ``residue_map.json``). ``purge`` (m2) and
-``audit`` / ``verify`` (m3) are scaffolded and print a clear "not in this
-build" message + exit non-zero so automation cannot mistake them for success.
+``scan`` locates every PII residue of a subject across the registered stores and
+writes ``residue_map.json``. ``purge`` deletes each hit and appends the
+hash-chained ``lineage.jsonl`` ledger. ``audit`` signs the latest purge record
+into ``audit_proof.json`` + ``.sig`` + a 等保2.0 report, and ``verify`` checks the
+proof offline.
 """
 
 from __future__ import annotations
@@ -70,10 +71,12 @@ def scan(
     _print_summary(subject, out)
 
 
-def _not_in_build(label: str, exc: NotImplementedError) -> None:
-    typer.echo(f"[{label}] not in this build")
-    typer.echo(f"  {exc}")
-    raise typer.Exit(code=2)
+def _fail(exc: Exception) -> None:
+    # operator-facing surface: one named error line, exit 1 — a raw traceback
+    # buries the named cause (store id / field / path) a 合规/SRE operator
+    # needs, and is not automation-parseable.
+    typer.echo(f"error: {exc}", err=True)
+    raise typer.Exit(code=1) from exc
 
 
 @app.command()
@@ -86,11 +89,22 @@ def purge(
     ),
     out: str = typer.Option("lineage.jsonl", "--out", "-o", help="lineage ledger path"),
 ) -> None:
-    """m2: per-hit deletion + hash-chained lineage (not in this m1 build)."""
+    """Delete every located residue of <subject> and append hash-chained lineage."""
     try:
-        purger_mod.purge(subject, config, confirm=confirm, residue_path=residue_path, out=out)
-    except NotImplementedError as exc:
-        _not_in_build("purge", exc)
+        result = purger_mod.purge(
+            subject, config, confirm=confirm, residue_path=residue_path, out=out
+        )
+    except (OSError, ValueError, sqlite3.Error, yaml.YAMLError) as exc:
+        _fail(exc)
+    typer.echo(f"purge complete: subject={subject}")
+    for store_id, before in sorted(result.before_counts.items()):
+        after = result.after_counts.get(store_id, 0)
+        typer.echo(f"  {store_id}: {before} -> {after} hit(s)")
+    typer.echo(f"  removed: {result.removed} hit(s)")
+    if result.lineage_written:
+        typer.echo(f"  lineage -> {out}")
+    else:
+        typer.echo("  nothing to purge (already clean); lineage unchanged")
 
 
 @app.command()
@@ -102,22 +116,32 @@ def audit(
     lineage: str = typer.Option("lineage.jsonl", "--lineage", help="lineage ledger from purge"),
     out: str = typer.Option("audit_proof.json", "--out", "-o", help="audit proof path"),
 ) -> None:
-    """m3: ed25519 signed 等保2.0 audit proof (not in this m1 build)."""
+    """Issue an ed25519-signed 等保2.0 audit proof for <subject>."""
     try:
-        audit_mod.audit(subject, residue=residue, lineage=lineage, out=out)
-    except NotImplementedError as exc:
-        _not_in_build("audit", exc)
+        proof = audit_mod.audit(subject, residue=residue, lineage=lineage, out=out)
+    except (OSError, ValueError, sqlite3.Error, yaml.YAMLError) as exc:
+        _fail(exc)
+    report_path = Path(out).with_name(Path(out).stem + "_report.md")
+    typer.echo(f"audit complete: subject={proof.subject_id}")
+    typer.echo(f"  law_ref: {proof.law_ref}")
+    typer.echo(f"  purge_record_hash: {proof.purge_record_hash}")
+    typer.echo(f"  proof -> {out} ({out}.sig)")
+    typer.echo(f"  report -> {report_path}")
 
 
 @app.command()
 def verify(
     proof: str = typer.Argument("audit_proof.json", help="audit proof json path"),
 ) -> None:
-    """m3: verify an audit proof offline (not in this m1 build)."""
+    """Verify an audit proof offline (ed25519 signature + companion .sig)."""
     try:
-        audit_mod.verify(proof)
-    except NotImplementedError as exc:
-        _not_in_build("verify", exc)
+        ok = audit_mod.verify(proof)
+    except (OSError, ValueError, sqlite3.Error, yaml.YAMLError) as exc:
+        _fail(exc)
+    if not ok:
+        typer.echo(f"error: audit proof verification failed: {proof}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"audit proof verified: {proof}")
 
 
 def _version_callback(value: bool) -> None:

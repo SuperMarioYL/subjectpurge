@@ -62,16 +62,16 @@
       "zh": "运行完整示例"
     },
     "note": {
-      "en": "Create temporary SQLite and trace inputs containing demo@example.com, locate matches, and confirm the database still has both original rows.",
-      "zh": "创建含 demo@example.com 的临时 SQLite 与轨迹输入，定位匹配，并确认数据库仍保留两条原始记录。"
+      "en": "Locate the reserved example email in temporary SQLite and text stores, purge both hits, re-scan to 0 residue, then sign and verify the audit proof offline.",
+      "zh": "Locate the reserved example email in temporary SQLite and text stores, purge both hits, re-scan to 0 residue, then sign and verify the audit proof offline."
     },
     "source": "https://github.com/SuperMarioYL/subjectpurge/blob/main/docs/demo-results.json",
     "steps": [
       {
         "label": "Recorded run",
-        "body": "Read-only matching of a reserved example email in temporary SQLite and text stores; no personal data, Chroma scan, deletion or audit proof.",
+        "body": "Locate the reserved example email in temporary SQLite and text stores, purge both hits, re-scan to 0 residue, then sign and verify the audit proof offline.",
         "command": ".venv/bin/python examples/presentation-demo.py",
-        "output": "{\n  \"subject\": \"demo@example.com\",\n  \"hits\": [\n    {\n      \"store\": \"notes\",\n      \"adapter\": \"sqlite\",\n      \"kind\": \"embedded\"\n    },\n    {\n      \"store\": \"traces\",\n      \"adapter\": \"trace_text\",\n      \"kind\": \"trace_ref\"\n    }\n  ]\n}\ndatabase rows after scan: 2",
+        "output": "{\n  \"subject\": \"demo@example.com\",\n  \"hits\": [\n    {\n      \"store\": \"notes\",\n      \"adapter\": \"sqlite\",\n      \"kind\": \"embedded\"\n    },\n    {\n      \"store\": \"traces\",\n      \"adapter\": \"trace_text\",\n      \"kind\": \"trace_ref\"\n    }\n  ]\n}\ndatabase rows after scan: 2\nresidue hits after purge: 0\ndatabase rows after purge: 1\naudit verified: True",
         "image": "/assets/presentation/demo-0-light.svg",
         "imageDark": "/assets/presentation/demo-0-dark.svg"
       }

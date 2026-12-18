@@ -133,23 +133,91 @@ def test_scan_fans_out_to_every_registered_store(three_store_fixture):
 
 
 # --------------------------------------------------------------------------- #
-# m2 purge stub
+# m2 purge + chained lineage
 # --------------------------------------------------------------------------- #
 
 
-def test_purger_raises_not_implemented(three_store_fixture):
+def test_purger_deletes_hits_and_writes_chained_lineage(three_store_fixture):
+    from subjectpurge.models import GENESIS_HASH, PurgeRecord
+    from subjectpurge.scanner import scan as scan_fn
+
+    fx = three_store_fixture
+    residue = scan_fn(SUBJECT, fx["stores_yaml"], fx["residue_out"])
+    assert residue.total >= 5
+    cfg = SubjectPurgeConfig.from_yaml(fx["stores_yaml"])
+    lineage = fx["root"] / "lineage.jsonl"
+    result = Purger(residue, operator="sre-alice", config=cfg, lineage_path=lineage).purge(
+        confirm=True
+    )
+    assert result.removed == residue.total
+    assert result.lineage_written is True
+    record = result.record
+    assert isinstance(record, PurgeRecord)
+    assert record.prior_hash == GENESIS_HASH
+    assert record.self_hash == record.rehash()
+    assert record.before_counts == residue.by_store()
+    assert all(count == 0 for count in record.after_counts.values())
+    lines = [json.loads(line) for line in lineage.read_text(encoding="utf-8").splitlines() if line]
+    assert len(lines) == 1
+    assert lines[0]["self_hash"] == record.self_hash
+    assert lines[0]["subject_id"] == SUBJECT
+
+    # re-scan after purge: the fixture is clean and the decoy row survives
+    after = scan_fn(SUBJECT, fx["stores_yaml"], fx["residue_out"])
+    assert after.total == 0
+
+
+def test_purger_requires_confirm(three_store_fixture):
     fx = three_store_fixture
     residue = scan(SUBJECT, fx["stores_yaml"], fx["residue_out"])
-    purger = Purger(residue)
-    with pytest.raises(NotImplementedError, match="m2"):
-        purger.purge(confirm=True)
+    with pytest.raises(ValueError, match="confirm"):
+        Purger(residue).purge(confirm=False)
 
 
-def test_purge_module_function_raises_not_implemented():
+def test_purge_module_function_is_idempotent_and_chains(three_store_fixture):
     import subjectpurge.purger as purger_mod
 
-    with pytest.raises(NotImplementedError, match="m2"):
-        purger_mod.purge(SUBJECT, "stores.yaml", confirm=True)
+    fx = three_store_fixture
+    residue = scan(SUBJECT, fx["stores_yaml"], fx["residue_out"])
+    lineage = fx["root"] / "lineage.jsonl"
+    first = purger_mod.purge(
+        SUBJECT,
+        fx["stores_yaml"],
+        confirm=True,
+        residue_path=str(fx["residue_out"]),
+        out=str(lineage),
+    )
+    assert first.removed == residue.total
+    before_bytes = lineage.read_bytes()
+    second = purger_mod.purge(
+        SUBJECT,
+        fx["stores_yaml"],
+        confirm=True,
+        residue_path=str(fx["residue_out"]),
+        out=str(lineage),
+    )
+    assert second.removed == 0
+    assert second.lineage_written is False
+    assert lineage.read_bytes() == before_bytes
+    assert scan(SUBJECT, fx["stores_yaml"], fx["residue_out"]).total == 0
+
+
+def test_purge_refuses_mismatched_subject_or_missing_config(three_store_fixture):
+    fx = three_store_fixture
+    scan(SUBJECT, fx["stores_yaml"], fx["residue_out"])
+    residue = ResidueMap.model_validate_json(fx["residue_out"].read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="no registered store config"):
+        Purger(residue).purge(confirm=True)
+    import subjectpurge.purger as purger_mod
+
+    with pytest.raises(ValueError, match="does not match"):
+        purger_mod.purge(
+            "13900139000",
+            fx["stores_yaml"],
+            confirm=True,
+            residue_path=str(fx["residue_out"]),
+            out=str(fx["root"] / "lineage.jsonl"),
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -200,12 +268,39 @@ def test_cli_scan_command(three_store_fixture):
     assert payload["subject_id"] == SUBJECT
 
 
-def test_cli_purge_stub_exits_nonzero(three_store_fixture):
+def test_cli_purge_runs_with_confirm(three_store_fixture):
     fx = three_store_fixture
-    result = runner.invoke(app, ["purge", "--subject", SUBJECT, "--config", str(fx["stores_yaml"])])
-    assert result.exit_code == 2
-    assert "not in this build" in result.output
-    assert "m2" in result.output
+    scan(SUBJECT, fx["stores_yaml"], fx["residue_out"])
+    lineage = fx["root"] / "lineage.jsonl"
+    result = runner.invoke(
+        app,
+        [
+            "purge",
+            "--subject",
+            SUBJECT,
+            "--config",
+            str(fx["stores_yaml"]),
+            "--confirm",
+            "--residue",
+            str(fx["residue_out"]),
+            "--out",
+            str(lineage),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "purge complete" in result.output
+    assert "removed:" in result.output
+    assert lineage.exists()
+    assert scan(SUBJECT, fx["stores_yaml"], fx["residue_out"]).total == 0
+
+
+def test_cli_purge_without_confirm_exits_one(tmp_path):
+    result = runner.invoke(
+        app, ["purge", "--subject", SUBJECT, "--config", str(tmp_path / "stores.yaml")]
+    )
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error:")
+    assert "Traceback" not in result.output
 
 
 def test_cli_scan_help_lists_subject_option():

@@ -3,8 +3,11 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from subjectpurge.config import SubjectPurgeConfig
-from subjectpurge.scanner import Scanner
+import yaml
+
+from subjectpurge.audit import audit, verify
+from subjectpurge.purger import purge
+from subjectpurge.scanner import scan
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -17,22 +20,30 @@ with tempfile.TemporaryDirectory() as tmp:
             [("Contact demo@example.com",), ("Unrelated note",)],
         )
     trace.write_text("Read contact demo@example.com\nUnrelated event\n")
-    config = SubjectPurgeConfig.from_dict(
-        {
-            "operator": "demo",
-            "stores": [
-                {
-                    "id": "notes",
-                    "kind": "sqlite",
-                    "path": str(db),
-                    "table": "memories",
-                    "text_columns": ["content"],
-                },
-                {"id": "traces", "kind": "trace_text", "glob": str(trace)},
-            ],
-        }
+    config_path = root / "stores.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "operator": "demo",
+                "law_ref": "PIPL-47",
+                "stores": [
+                    {
+                        "id": "notes",
+                        "kind": "sqlite",
+                        "path": str(db),
+                        "table": "memories",
+                        "text_columns": ["content"],
+                    },
+                    {"id": "traces", "kind": "trace_text", "glob": str(trace)},
+                ],
+            }
+        )
     )
-    residue = Scanner(config).locate("demo@example.com")
+    residue_path = root / "residue_map.json"
+    lineage_path = root / "lineage.jsonl"
+    proof_path = root / "audit_proof.json"
+
+    residue = scan("demo@example.com", config_path, residue_path)
     print(
         json.dumps(
             {
@@ -48,3 +59,25 @@ with tempfile.TemporaryDirectory() as tmp:
     with sqlite3.connect(db) as conn:
         count = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
         print("database rows after scan:", count)
+
+    purge(
+        "demo@example.com",
+        config_path,
+        confirm=True,
+        residue_path=str(residue_path),
+        out=str(lineage_path),
+    )
+    recheck = scan("demo@example.com", config_path, residue_path)
+    print("residue hits after purge:", recheck.total)
+    with sqlite3.connect(db) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        print("database rows after purge:", count)
+
+    audit(
+        "demo@example.com",
+        residue=str(residue_path),
+        lineage=str(lineage_path),
+        out=str(proof_path),
+        key_path=root / "audit_key.pem",
+    )
+    print("audit verified:", verify(str(proof_path)))

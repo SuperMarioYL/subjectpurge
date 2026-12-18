@@ -286,10 +286,15 @@ def test_cli_scan_directory_as_db_path_one_line_error(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_audit_entrypoint_accepts_and_refuses_with_paths():
-    """The stub still refuses (m3), but now accepts the CLI's paths."""
-    with pytest.raises(NotImplementedError, match="m3"):
-        audit_mod.audit(SUBJECT, residue="r.json", lineage="l.jsonl", out="proof.json")
+def test_audit_entrypoint_accepts_and_uses_paths(tmp_path):
+    """m3: the entrypoint accepts the CLI's residue/lineage/out paths."""
+    with pytest.raises(FileNotFoundError, match="residue map"):
+        audit_mod.audit(
+            SUBJECT,
+            residue=str(tmp_path / "missing-map.json"),
+            lineage=str(tmp_path / "lineage.jsonl"),
+            out=str(tmp_path / "proof.json"),
+        )
 
 
 def test_cli_audit_threads_options_into_entrypoint(monkeypatch):
